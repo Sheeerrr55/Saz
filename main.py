@@ -7,8 +7,8 @@ import tempfile
 import wave
 
 from ursina import (
-    Ursina, Entity, Text, color, Vec3, camera, window, mouse,
-    held_keys, time, Sky, Audio, application
+    Ursina, Entity, Text, Button, color, Vec3, camera, window,
+    time, Sky, Audio, application
 )
 
 if "--test" in sys.argv:
@@ -23,7 +23,7 @@ Sky(color=color.rgb(32, 38, 58))
 camera.position = (0, 5.2, -10)
 camera.rotation = (18, 0, 0)
 camera.fov = 58
-mouse.visible = True
+window.fullscreen = True
 
 # Stage
 Entity(model="plane", scale=(22, 1, 18), position=(0, -1.3, 1),
@@ -86,8 +86,8 @@ played = 0
 last_note = "-"
 flash = 0.0
 hud = Text("", position=(-0.86, 0.45), scale=1.25, color=color.white)
-help_text = Text("A S D F G H J  •  Tuşlara bas, saz çal!   ESC: çıkış",
-                 position=(0, -0.46), origin=(0, 0), scale=1.1,
+help_text = Text("AKILLI TAHTA: Aşağıdaki büyük nota düğmelerine dokun!",
+                 position=(0, -0.47), origin=(0, 0), scale=1.1,
                  color=color.rgb(255, 215, 160))
 title = Text("3D SAZ SAHNE", position=(0, 0.43), origin=(0, 0),
              scale=1.7, color=color.rgb(255, 195, 105))
@@ -101,31 +101,39 @@ for i in range(7):
                     scale=0.16, color=color.rgb(220, 90 + i * 15, 70))
     markers.append(marker)
 
-def input(key):
+def play_note(idx):
     global score, combo, played, last_note, flash
+    sounds[idx].stop()
+    sounds[idx].play()
+    score += 10
+    combo += 1
+    played += 1
+    last_note = key_names[idx]
+    flash = 0.18
+    markers[idx].scale = 0.34
+    markers[idx].y = 1.6
+
+# Large touch-friendly buttons across the bottom of the screen.
+button_colors = [
+    color.rgb(155, 55, 55), color.rgb(165, 80, 48),
+    color.rgb(170, 112, 45), color.rgb(145, 125, 48),
+    color.rgb(75, 130, 75), color.rgb(55, 115, 135),
+    color.rgb(95, 85, 150)
+]
+for i, label in enumerate(key_names):
+    x = -0.78 + i * 0.26
+    b = Button(
+        parent=camera.ui, text=label + "\\n" + keys[i].upper(),
+        position=(x, -0.34), scale=(0.22, 0.22),
+        color=button_colors[i], highlight_color=color.rgb(235, 190, 105),
+        pressed_color=color.rgb(245, 220, 160), text_color=color.white,
+        on_click=lambda n=i: play_note(n)
+    )
+    b.text_entity.scale = 1.2
+
+def input(key):
     if key in keys:
-        idx = keys.index(key)
-        sounds[idx].stop()
-        sounds[idx].play()
-        score += 10
-        combo += 1
-        played += 1
-        last_note = key_names[idx]
-        flash = 0.18
-        markers[idx].scale = 0.34
-        markers[idx].y = 1.6
+        play_note(keys.index(key))
     elif key == "escape":
         application.quit()
 
-def update():
-    global flash
-    for i, marker in enumerate(markers):
-        marker.scale = marker.scale + (0.16 - marker.scale) * min(1, time.dt * 10)
-        marker.y += (1.25 - marker.y) * min(1, time.dt * 8)
-        marker.rotation_y += time.dt * (25 + i * 5)
-    flash = max(0, flash - time.dt)
-    hud.text = f"PUAN: {score}     SERİ: {combo}     ÇALINAN NOTA: {played}"
-    note_label.text = f"Son nota: {last_note}"
-    note_label.color = color.rgb(255, 235, 170) if flash else color.white
-
-app.run()
