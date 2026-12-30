@@ -1,0 +1,36 @@
+name: Windows EXE derle
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pygame-ce pyinstaller
+      - run: pyinstaller --onefile --windowed --name SazRitim main.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SazRitim-windows
+          path: dist/SazRitim.exe
+      - name: EXE açılış testi
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $p = Start-Process dist/SazRitim.exe -ArgumentList "--test" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "EXE yanıt vermedi" }
+          if ($p.ExitCode -ne 0) { throw "EXE hata verdi: $($p.ExitCode)" }
+      - name: Release yayınla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ github.run_number }}" dist/SazRitim.exe --title "Saz Ritim v${{ github.run_number }}" --notes "Windows EXE"
