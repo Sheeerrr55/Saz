@@ -1,37 +1,59 @@
-"""Saz Ritim: notalar çizgiye gelince A, S, D tuşlarına bas."""
+"""Dayanışma Sazı - sosyalist temalı, sesli saz ritim oyunu."""
 import array
+import math
 import random
 import sys
-
 import pygame
 
 RATE = 44100
-W, H, HIT_Y = 600, 700, 600
-SPEED = 300      # piksel/saniye
-BEAT = 0.5       # saniye
-LANES = [(pygame.K_a, "A", 180, (230, 90, 70)),
-         (pygame.K_s, "S", 300, (240, 190, 60)),
-         (pygame.K_d, "D", 420, (80, 180, 140))]
-# Her tel için perdeler (Hz)
-FRETS = [[220.0, 246.9, 261.6], [293.7, 329.6, 349.2], [392.0, 440.0, 493.9]]
+W, H = 960, 640
+HIT_Y = 520
+SPEED = 310
+BEAT = 0.52
+LANES = [
+    (pygame.K_a, "A", 330, (238, 75, 65)),
+    (pygame.K_s, "S", 480, (242, 190, 75)),
+    (pygame.K_d, "D", 630, (90, 180, 125)),
+]
+FRETS = [
+    [196.0, 220.0, 246.9, 261.6],
+    [293.7, 329.6, 349.2, 392.0],
+    [392.0, 440.0, 493.9, 523.3],
+]
 
 
-def pluck(freq, dur=0.9):
-    """Karplus-Strong yöntemiyle tel sesi üretir."""
-    ring = [random.uniform(-1, 1) for _ in range(int(RATE / freq))]
-    out = array.array("h")
-    for i in range(int(RATE * dur)):
-        j = i % len(ring)
-        out.append(int(ring[j] * 9000))
-        ring[j] = 0.498 * (ring[j] + ring[(j + 1) % len(ring)])
-    return pygame.mixer.Sound(buffer=out.tobytes())
+def pluck(freq, duration=0.75):
+    """Karplus-Strong ile kısa, sazı andıran telli çalgı sesi üret."""
+    size = max(2, int(RATE / freq))
+    ring = [random.uniform(-1, 1) for _ in range(size)]
+    samples = array.array("h")
+    for i in range(int(RATE * duration)):
+        j = i % size
+        envelope = math.exp(-i / (RATE * 0.48))
+        samples.append(int(max(-1, min(1, ring[j] * envelope)) * 10500))
+        ring[j] = 0.497 * (ring[j] + ring[(j + 1) % size])
+    return pygame.mixer.Sound(buffer=samples.tobytes())
 
 
-def make_song(count=64):
-    notes, t, lane = [], 3.0, 1
+def drum(kind="low", duration=0.16):
+    samples = array.array("h")
+    total = int(RATE * duration)
+    for i in range(total):
+        t = i / RATE
+        env = math.exp(-t * (23 if kind == "low" else 38))
+        if kind == "low":
+            v = math.sin(2 * math.pi * (90 - 48 * t / duration) * t) * env
+        else:
+            v = random.uniform(-1, 1) * env * 0.55
+        samples.append(int(v * 5500))
+    return pygame.mixer.Sound(buffer=samples.tobytes())
+
+
+def make_song(count=56):
+    notes, t, lane = [], 2.8, 1
     for _ in range(count):
         lane = max(0, min(2, lane + random.choice([-1, 0, 1])))
-        notes.append({"t": t, "lane": lane, "fret": random.randrange(3)})
+        notes.append({"t": t, "lane": lane, "fret": random.randrange(4)})
         t += BEAT * random.choice([1, 1, 1, 2])
     return notes
 
@@ -40,68 +62,142 @@ def main():
     pygame.mixer.pre_init(RATE, -16, 1, 512, allowedchanges=0)
     pygame.init()
     screen = pygame.display.set_mode((W, H))
-    pygame.display.set_caption("Saz Ritim")
+    pygame.display.set_caption("Dayanışma Sazı")
     clock = pygame.time.Clock()
-    font = pygame.font.SysFont("segoeui", 28)
+    font = pygame.font.SysFont("segoeui", 27, bold=True)
+    small = pygame.font.SysFont("segoeui", 19)
+    title_font = pygame.font.SysFont("segoeui", 54, bold=True)
     sounds = [[pluck(f) for f in lane] for lane in FRETS]
-    if "--test" in sys.argv:  # derleme sonrası açılış testi
-        make_song()
+    bass, tap = drum("low"), drum("tap")
+    if "--test" in sys.argv:
+        sounds[0][0].play()
+        pygame.time.delay(120)
         pygame.quit()
         return
 
-    def text(msg, y, color=(245, 230, 200)):
-        img = font.render(msg, True, color)
-        screen.blit(img, img.get_rect(center=(W // 2, y)))
+    notes = []
+    active = False
+    start_ms = 0
+    score = combo = best_combo = hits = 0
+    last_beat = -1
+    feedback = "Birlikte çal, ritmi yakala!"
+    feedback_until = 0
+    finished = False
 
-    notes, start, score, combo = [], None, 0, 0
-    while True:
-        now = (pygame.time.get_ticks() - start) / 1000 if start is not None else 0
-        for e in pygame.event.get():
-            if e.type == pygame.QUIT or (e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE):
-                pygame.quit()
-                sys.exit()
-            if e.type != pygame.KEYDOWN:
-                continue
-            if e.key == pygame.K_SPACE and not notes:
-                notes, start, score, combo = make_song(), pygame.time.get_ticks(), 0, 0
-                continue
-            for i, (key, *_) in enumerate(LANES):
-                if e.key != key or not notes:
-                    continue
-                hit = next((n for n in notes if n["lane"] == i and abs(n["t"] - now) < 0.18), None)
-                if hit:
-                    notes.remove(hit)
-                    combo += 1
-                    score += 100 + combo * 5
-                    sounds[i][hit["fret"]].play()
-                else:
-                    combo = 0
+    def draw_text(msg, fnt, color, pos, center=True):
+        img = fnt.render(msg, True, color)
+        rect = img.get_rect(center=pos) if center else img.get_rect(topleft=pos)
+        screen.blit(img, rect)
 
-        missed = [n for n in notes if now - n["t"] >= 0.18]
-        if missed:
-            combo = 0
-            notes = [n for n in notes if n not in missed]
+    def start_game():
+        nonlocal notes, active, start_ms, score, combo, best_combo, hits, last_beat, finished, feedback
+        notes = make_song()
+        active = True
+        finished = False
+        start_ms = pygame.time.get_ticks()
+        score = combo = best_combo = hits = 0
+        last_beat = -1
+        feedback = "Haydi!"
+    
+    running = True
+    while running:
+        now_ms = pygame.time.get_ticks()
+        now = (now_ms - start_ms) / 1000 if active else 0
 
-        screen.fill((45, 28, 18))
-        pygame.draw.rect(screen, (150, 95, 50), (120, 0, 360, H))  # saz sapı
-        for y in range(80, H, 110):                                # perdeler
-            pygame.draw.line(screen, (210, 180, 130), (120, y), (480, y), 3)
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    running = False
+                elif event.key == pygame.K_SPACE and not active:
+                    start_game()
+                elif active:
+                    for lane_i, (key, _, _, _) in enumerate(LANES):
+                        if event.key == key:
+                            target = next((n for n in notes if n["lane"] == lane_i and abs(n["t"] - now) <= 0.20), None)
+                            if target:
+                                notes.remove(target)
+                                sounds[lane_i][target["fret"]].play()
+                                combo += 1
+                                hits += 1
+                                best_combo = max(best_combo, combo)
+                                score += 100 + combo * 5
+                                feedback = "Harika! +puan"
+                            else:
+                                combo = 0
+                                feedback = "Ritmi yakala!"
+                            feedback_until = now_ms + 650
+
+        if active:
+            beat_no = int(now / BEAT)
+            if beat_no != last_beat:
+                if beat_no >= 0:
+                    (bass if beat_no % 2 == 0 else tap).play()
+                last_beat = beat_no
+            missed = [n for n in notes if now - n["t"] > 0.20]
+            if missed:
+                combo = 0
+                notes = [n for n in notes if n not in missed]
+            if not notes:
+                active = False
+                finished = True
+
+        # Koyu gece, kızıl ufuk ve dayanışma afişi
+        screen.fill((22, 22, 27))
+        pygame.draw.circle(screen, (135, 42, 39), (480, 220), 185)
+        pygame.draw.rect(screen, (105, 29, 32), (0, 0, W, 92))
+        pygame.draw.rect(screen, (170, 43, 42), (0, 88, W, 5))
+        draw_text("DAYANIŞMA SAZI", title_font, (255, 232, 205), (W // 2, 43))
+        draw_text("EMEK  •  EZGİ  •  DAYANIŞMA", small, (255, 205, 165), (W // 2, 118))
+
+        # Uzak fabrika silüeti
+        for x, height in [(35, 85), (130, 115), (790, 100), (875, 135)]:
+            pygame.draw.rect(screen, (37, 35, 39), (x, 400 - height, 75, height))
+            for wx in range(x + 12, x + 65, 22):
+                for wy in range(415 - height, 395, 25):
+                    pygame.draw.rect(screen, (188, 113, 65), (wx, wy, 8, 10))
+
+        # Saz sapı / üç tel
+        pygame.draw.rect(screen, (102, 65, 42), (270, 150, 420, 430), border_radius=24)
+        pygame.draw.rect(screen, (151, 99, 57), (285, 160, 390, 405), border_radius=18)
+        for y in range(205, 510, 62):
+            pygame.draw.line(screen, (220, 184, 133), (285, y), (675, y), 3)
         for key, label, x, color in LANES:
-            pygame.draw.line(screen, (230, 230, 230), (x, 0), (x, H), 2)
+            pygame.draw.line(screen, (245, 220, 190), (x, 160), (x, 570), 2)
             pressed = pygame.key.get_pressed()[key]
-            pygame.draw.circle(screen, color, (x, HIT_Y), 30, 0 if pressed else 4)
-            screen.blit(font.render(label, True, (255, 255, 255)), (x - 9, HIT_Y + 35))
-        for n in notes:
-            y = HIT_Y - (n["t"] - now) * SPEED
-            if y > -30:
-                pygame.draw.circle(screen, LANES[n["lane"]][3], (LANES[n["lane"]][2], int(y)), 24)
+            pygame.draw.circle(screen, color, (x, HIT_Y), 34, 0 if pressed else 4)
+            draw_text(label, font, (255, 255, 255), (x, HIT_Y + 57))
 
-        text(f"Puan: {score}   Seri: {combo}", 30)
-        if not notes:
-            text("Başlamak için BOŞLUK", 300)
-            text("Tuşlar: A S D  |  Çıkış: ESC", 345)
+        if active:
+            for note in notes:
+                y = HIT_Y - (note["t"] - now) * SPEED
+                if 125 < y < 585:
+                    x = LANES[note["lane"]][2]
+                    color = LANES[note["lane"]][3]
+                    pygame.draw.circle(screen, (255, 235, 210), (x, int(y)), 25, 3)
+                    pygame.draw.circle(screen, color, (x, int(y)), 17)
+            draw_text(f"PUAN {score}     SERİ {combo}", font, (255, 240, 215), (W // 2, 155))
+            if now_ms < feedback_until:
+                draw_text(feedback, small, (255, 220, 130), (W // 2, 595))
+        else:
+            shade = pygame.Surface((W, H), pygame.SRCALPHA)
+            shade.fill((10, 8, 12, 155))
+            screen.blit(shade, (0, 0))
+            if finished:
+                draw_text("EZGİ TAMAMLANDI!", title_font, (255, 218, 180), (W // 2, 260))
+                draw_text(f"Puan: {score}     En uzun seri: {best_combo}", font, (255, 245, 225), (W // 2, 325))
+                draw_text("Yeniden çalmak için BOŞLUK", font, (255, 210, 150), (W // 2, 390))
+            else:
+                draw_text("Sazın telinde dayanışma!", title_font, (255, 225, 200), (W // 2, 250))
+                draw_text("Notalar alt çizgiye gelince A, S veya D'ye bas.", font, (255, 240, 220), (W // 2, 325))
+                draw_text("Başlamak için BOŞLUK", font, (255, 200, 130), (W // 2, 385))
+                draw_text("ESC: Çıkış     A / S / D: Saz telleri", small, (220, 210, 200), (W // 2, 435))
+
         pygame.display.flip()
         clock.tick(60)
+
+    pygame.quit()
 
 
 if __name__ == "__main__":
